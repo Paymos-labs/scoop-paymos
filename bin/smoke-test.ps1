@@ -207,9 +207,26 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "paymos.exe webhook verify failed on valid signature (exit $LASTEXITCODE): $verifyOk"
         }
-        $badOut = & $cliExe webhook verify --signature "t=$whTs,v1=0000000000000000000000000000000000000000000000000000000000000000" --payload "@$whBodyPath" 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            throw "paymos.exe webhook verify unexpectedly accepted forged signature: $badOut"
+        $badPsi = New-Object System.Diagnostics.ProcessStartInfo
+        $badPsi.FileName = $cliExe
+        $badPsi.Arguments = "webhook verify --signature `"t=$whTs,v1=0000000000000000000000000000000000000000000000000000000000000000`" --payload `"@$whBodyPath`""
+        $badPsi.UseShellExecute = $false
+        $badPsi.RedirectStandardOutput = $true
+        $badPsi.RedirectStandardError = $true
+        $badPsi.CreateNoWindow = $true
+        $badProc = [System.Diagnostics.Process]::Start($badPsi)
+        try {
+            $badStdout = $badProc.StandardOutput.ReadToEnd()
+            $badStderr = $badProc.StandardError.ReadToEnd()
+            if (-not $badProc.WaitForExit(15000)) {
+                $badProc.Kill()
+                throw "paymos.exe negative webhook verify timed out"
+            }
+            if ($badProc.ExitCode -eq 0) {
+                throw "paymos.exe webhook verify unexpectedly accepted forged signature: $badStdout $badStderr"
+            }
+        } finally {
+            $badProc.Dispose()
         }
         $global:LASTEXITCODE = 0
     } finally {
