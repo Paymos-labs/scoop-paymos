@@ -10,8 +10,8 @@ try {
 
 $bucketDir = Join-Path $PSScriptRoot '..\bucket'
 $manifests = @(Get-ChildItem -LiteralPath $bucketDir -Filter '*.json' -File)
-if ($manifests.Count -lt 2) {
-    throw "Expected at least 2 Scoop manifests in $bucketDir"
+if ($manifests.Count -lt 3) {
+    throw "Expected at least 3 Scoop manifests in $bucketDir"
 }
 
 # Intentionally include a space in the temp path to verify quoting with spaces
@@ -19,18 +19,51 @@ $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("paymos scoop smoke " + 
 New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
 
 try {
+    $seenShims = @{}
     foreach ($mf in $manifests) {
         $data = Get-Content -Raw -Encoding UTF8 -LiteralPath $mf.FullName | ConvertFrom-Json
         if (-not $data.homepage -or -not $data.homepage.StartsWith('https://paymos.io/')) {
             throw "Unexpected homepage in $($mf.Name): $($data.homepage)"
         }
-        $archivePath = Join-Path $tmpRoot ($mf.BaseName + [System.IO.Path]::GetExtension($data.url))
-        Invoke-WebRequest -Uri $data.url -OutFile $archivePath -UseBasicParsing
-        $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actualHash -ne $data.hash.ToLowerInvariant()) {
-            throw "SHA-256 mismatch for $($mf.Name): expected $($data.hash), got $actualHash"
+        if ($data.PSObject.Properties['bin']) {
+            foreach ($entry in @($data.bin)) {
+                $shimName = if ($entry -is [System.Array] -and $entry.Count -ge 2) {
+                    [string]$entry[1]
+                } elseif ($entry -is [System.Array]) {
+                    [System.IO.Path]::GetFileNameWithoutExtension([string]$entry[0])
+                } else {
+                    [System.IO.Path]::GetFileNameWithoutExtension([string]$entry)
+                }
+                $key = $shimName.ToLowerInvariant()
+                if ($seenShims.ContainsKey($key)) {
+                    throw "Shim collision on '$shimName' between $($seenShims[$key]) and $($mf.Name)"
+                }
+                $seenShims[$key] = $mf.Name
+            }
         }
-        Write-Host "Verified SHA-256 for $($mf.BaseName) v$($data.version): $actualHash"
+        $targets = @()
+        if ($data.PSObject.Properties['url'] -and $data.PSObject.Properties['hash']) {
+            $targets += [pscustomobject]@{ Label = $mf.BaseName; Url = $data.url; Hash = $data.hash }
+        } elseif ($data.PSObject.Properties['architecture']) {
+            foreach ($archProp in $data.architecture.PSObject.Properties) {
+                $targets += [pscustomobject]@{
+                    Label = "$($mf.BaseName)-$($archProp.Name)"
+                    Url   = $archProp.Value.url
+                    Hash  = $archProp.Value.hash
+                }
+            }
+        } else {
+            throw "Manifest $($mf.Name) has neither top-level url/hash nor architecture block"
+        }
+        foreach ($t in $targets) {
+            $archivePath = Join-Path $tmpRoot ($t.Label + [System.IO.Path]::GetExtension($t.Url))
+            Invoke-WebRequest -Uri $t.Url -OutFile $archivePath -UseBasicParsing
+            $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $t.Hash.ToLowerInvariant()) {
+                throw "SHA-256 mismatch for $($t.Label): expected $($t.Hash), got $actualHash"
+            }
+            Write-Host "Verified SHA-256 for $($t.Label) v$($data.version): $actualHash"
+        }
     }
 
     # Functional end-to-end test of paymos-mcp extraction + pre_install + Scoop native node.exe shim launch
@@ -139,6 +172,49 @@ try {
         throw "Missing CMakeLists.txt in $cppDir"
     }
     Write-Host "Verified paymos-cpp-sdk headers and CMakeLists.txt."
+
+    # Verify paymos-cli 64-bit portable binary runs 'version' and offline 'webhook verify'
+    $cliArchive = Join-Path $tmpRoot 'paymos-cli-64bit.zip'
+    $cliExtract = Join-Path $tmpRoot 'cli extract'
+    Expand-Archive -LiteralPath $cliArchive -DestinationPath $cliExtract -Force
+    $cliExe = Join-Path $cliExtract 'paymos.exe'
+    if (-not (Test-Path -LiteralPath $cliExe)) {
+        throw "Missing paymos.exe in $cliExtract"
+    }
+    $verOut = & $cliExe version 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "paymos.exe version failed with exit code $LASTEXITCODE : $verOut"
+    }
+    if (($verOut -join "`n") -notmatch '1\.0\.0') {
+        throw "Unexpected paymos.exe version output: $verOut"
+    }
+    $whBodyPath = Join-Path $tmpRoot 'wh.json'
+    $whBody = '{"eventId":"evt_scoop_smoke","type":"invoice.paid"}'
+    [System.IO.File]::WriteAllText($whBodyPath, $whBody, $utf8NoBom)
+    $whSecret = 'whsec_scoop_smoke_secret'
+    $whTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $hmac = New-Object System.Security.Cryptography.HMACSHA256 (, $utf8NoBom.GetBytes($whSecret))
+    try {
+        $sigHex = ([BitConverter]::ToString($hmac.ComputeHash($utf8NoBom.GetBytes("$whTs.$whBody")))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hmac.Dispose()
+    }
+    $sigHeader = "t=$whTs,v1=$sigHex"
+    $prevWhSecret = $env:PAYMOS_WEBHOOK_SECRET
+    try {
+        $env:PAYMOS_WEBHOOK_SECRET = $whSecret
+        $verifyOk = & $cliExe webhook verify --signature $sigHeader --payload "@$whBodyPath" 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "paymos.exe webhook verify failed on valid signature (exit $LASTEXITCODE): $verifyOk"
+        }
+        $badOut = & $cliExe webhook verify --signature "t=$whTs,v1=0000000000000000000000000000000000000000000000000000000000000000" --payload "@$whBodyPath" 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            throw "paymos.exe webhook verify unexpectedly accepted forged signature: $badOut"
+        }
+    } finally {
+        $env:PAYMOS_WEBHOOK_SECRET = $prevWhSecret
+    }
+    Write-Host "Verified paymos-cli v1.0.0 binary execution and offline webhook verification."
 } finally {
     if (Test-Path -LiteralPath $tmpRoot) {
         Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

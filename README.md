@@ -8,6 +8,7 @@ Paymos is a custodial crypto payment processor for merchants, supporting 4 stabl
 
 | Package | Version | Description | Docs |
 | --- | --- | --- | --- |
+| `paymos-cli` | `1.0.0` | Zero-dependency standalone Go CLI (`paymos-cli` shim) for `https://api.paymos.io` and offline `X-Webhook-Signature` verification | [Testing Docs](https://paymos.io/docs/testing) |
 | `paymos-mcp` | `1.12.1` | Official Paymos Model Context Protocol (MCP) server CLI (`@paymos/mcp`, native `paymos-mcp` and `paymos` shims) | [MCP Docs](https://paymos.io/docs/mcp) |
 | `paymos-cpp-sdk` | `1.0.3` | Header-only C++17 SDK for `https://api.paymos.io` and `X-Webhook-Signature` verification | [Server SDKs](https://paymos.io/docs/server-sdks) |
 
@@ -17,6 +18,7 @@ Add the Paymos Scoop bucket and install packages:
 
 ```powershell
 scoop bucket add paymos https://github.com/Paymos-labs/scoop-paymos
+scoop install paymos/paymos-cli
 scoop install paymos/paymos-mcp
 scoop install paymos/paymos-cpp-sdk
 ```
@@ -24,6 +26,13 @@ scoop install paymos/paymos-cpp-sdk
 > **Note (`paymos-mcp`):** Requires Node.js `>= 22.12` (`scoop install nodejs-lts`). Scoop verifies the SHA-256 hash of the `@paymos/mcp` npm tarball, installs its production runtime dependencies with `npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock` from the npm registry, and creates native executable shims directly targeting `node.exe` without `cmd.exe` or PowerShell wrappers.
 
 ## Configuration
+
+### `paymos-cli` (Standalone Go CLI)
+
+- **Single API host (Production & Sandbox):** `https://api.paymos.io`
+- **API keys:** Set `PAYMOS_API_KEY` and `PAYMOS_API_SECRET` (`pk_test_*` / `pk_live_*` for Payment endpoints; `rk_test_*` / `rk_live_*` for Payout endpoints).
+- **Offline webhook verification:** Set `PAYMOS_WEBHOOK_SECRET` (and optional `PAYMOS_WEBHOOK_SECRET_SECONDARY` during key rotation) and run `paymos-cli webhook verify --signature ... --payload @body.json`.
+- **Shim name:** Exposed as `paymos-cli` so it installs cleanly side by side with `paymos-mcp`.
 
 ### `paymos-mcp` (MCP Server & CLI)
 
@@ -43,6 +52,7 @@ scoop install paymos/paymos-cpp-sdk
 - MCP Server Documentation: [paymos.io/docs/mcp](https://paymos.io/docs/mcp)
 - Server SDKs: [paymos.io/docs/server-sdks](https://paymos.io/docs/server-sdks)
 - Webhook Verification: [paymos.io/docs/webhooks/verify](https://paymos.io/docs/webhooks/verify)
+- Testing & Sandbox: [paymos.io/docs/testing](https://paymos.io/docs/testing)
 - Supported Currencies: [paymos.io/docs/supported-currencies](https://paymos.io/docs/supported-currencies)
 - Pricing: [paymos.io/pricing](https://paymos.io/pricing)
 
