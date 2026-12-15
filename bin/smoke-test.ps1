@@ -211,6 +211,7 @@ try {
         if ($LASTEXITCODE -eq 0) {
             throw "paymos.exe webhook verify unexpectedly accepted forged signature: $badOut"
         }
+        $global:LASTEXITCODE = 0
     } finally {
         $env:PAYMOS_WEBHOOK_SECRET = $prevWhSecret
     }
